@@ -12,6 +12,7 @@ import os
 from datetime import datetime
 from typing import Any, Dict, List
 
+from .. import __version__
 from ..theme import Severity, SEVERITY_RANK
 
 # Beginner-Friendly Glossary Database
@@ -200,7 +201,7 @@ def generate_text_report(
     lines.append("=" * 100)
     lines.append(f"Report Generated: {now}")
     lines.append(f"Domain Analyzed:  {domain}")
-    lines.append(f"Tool Version:     1.0.0")
+    lines.append(f"Tool Version:     {__version__}")
     lines.append("")
 
     # Stats

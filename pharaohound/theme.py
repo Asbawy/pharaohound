@@ -70,8 +70,17 @@ BANNER = rf"""{Colors.GOLD}
  ██▀▀▀  █▀▀██ ▓▓▀▒▒ ▓▓▀█▄ ▓▓▀▒▒ ▓▓ ▓▓ █▀▀██ ▓▓ ▓▓ ▓▓ █▀ ▓▓ ▀▓▓ ▓▓ ▓▓
  ▀▀     ▀▀ ▀▀ ▀▀ ▀▀ ▀▀ ▀▀ ▀▀ ▀▀  ▀▀▀  ▀▀ ▀▀  ▀▀▀  ▀▀▀▀  ▀▀  ▀▀ ▀▀▀▀ {Colors.RESET}
 {Colors.TURQUOISE}                            ☥  P H A R A O H O U N D  ☥                            {Colors.RESET}
-{Colors.DIM}              v2.0.4 | Collector • Framework • Concurrent • Modular                    {Colors.RESET}
+{Colors.DIM}              v2.0.5 | Collector • Framework • Concurrent • Modular                    {Colors.RESET}
 """
+
+_BANNER_PRINTED = False
+
+def print_banner(force: bool = False) -> None:
+    """Print the ASCII banner once per application run unless forced."""
+    global _BANNER_PRINTED
+    if force or not _BANNER_PRINTED:
+        print(BANNER)
+        _BANNER_PRINTED = True
 
 
 def colorize(text: str, color: str, bold: bool = False) -> str:

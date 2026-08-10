@@ -37,7 +37,9 @@ def _build_collect_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("-t", "--target", required=True, help="Target Domain Controller IP or hostname")
     p.add_argument("-u", "--user", dest="coll_user", required=True, help="Username for authentication")
-    p.add_argument("-p", "--pass", dest="coll_pass", required=True, help="Password for authentication")
+    p.add_argument("-p", "--pass", dest="coll_pass", default="", help="Password for authentication")
+    p.add_argument("-H", "--hash", dest="coll_hash", default=None,
+                    help="NTLM hash for pass-the-hash authentication (LM:NT or bare NT hash)")
     p.add_argument("-d", "--domain", dest="coll_domain", required=True, help="Domain name (e.g., CORP.LOCAL)")
     p.add_argument("--auth", default="ntlm", choices=["ntlm", "simple", "kerberos"],
                     help="Authentication method (default: ntlm)")
@@ -48,6 +50,7 @@ def _build_collect_parser() -> argparse.ArgumentParser:
                     help="Collection method (default: All)")
     p.add_argument("--no-zip", action="store_true", help="Save individual JSON files instead of ZIP")
     p.add_argument("--secure", action="store_true", help="Use LDAPS (SSL/TLS)")
+    p.add_argument("--timeout", type=int, default=10, help="Connection timeout in seconds (default: 10)")
     p.add_argument("--analyze", action="store_true", help="Automatically analyze after collection")
     p.add_argument("--verbose", action="store_true", help="Verbose output")
     p.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
@@ -83,6 +86,8 @@ def _build_main_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
     p.add_argument("--no-rich", action="store_true", help="Disable rich tables, use plain ASCII fallback")
     p.add_argument("--workers", type=int, default=None, help="Parallel parser worker count (default: min(8, n_files))")
+    p.add_argument("-V", "--version", action="version", version=f"Pharaohound v{__version__}",
+                   help="Show tool version and exit")
     p.add_argument("--list-analyzers", action="store_true", help="List all available analyzers and exit")
     p.add_argument("--list-modules", action="store_true", help="List all auto-exploitation modules and exit")
     p.add_argument("--verbose", action="store_true", help="Verbose output")
@@ -250,16 +255,25 @@ def run_collect(args: argparse.Namespace) -> int:
         print(f"{Colors.OCHRE}    Install with: pip install ldap3{Colors.RESET}")
         return 1
 
+    # Validate: need either --pass or --hash (but not both are required now)
+    if not args.coll_pass and not args.coll_hash:
+        print(f"{Colors.CARNELIAN}[✗] Either --pass or --hash is required for authentication.{Colors.RESET}")
+        return 1
+    if args.coll_pass and args.coll_hash:
+        print(f"{Colors.OCHRE}[!] Both --pass and --hash provided — using pass-the-hash.{Colors.RESET}")
+
     collector = ADCollector(
         target=args.target,
         username=args.coll_user,
-        password=args.coll_pass,
+        password=args.coll_pass or "",
         domain=args.coll_domain,
+        nthash=args.coll_hash,
         auth_method=args.auth,
         dns_server=args.dns_server,
         output_dir=args.coll_output,
         use_zip=not args.no_zip,
         secure=args.secure,
+        timeout=args.timeout,
     )
 
     if not collector.connect():
@@ -469,7 +483,7 @@ def run(argv=None) -> int:
         out_dir = os.path.abspath(args.output)
         os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, f"pharaohound_report_{ts}.html")
-        generate_html_report(out_path, stats, domain, findings_dicts, attack_paths, recommendations)
+        generate_html_report(out_path, stats, domain, findings_dicts, attack_paths, recommendations, store=store)
         print(f"{Colors.MALACHITE}[✓] HTML Graph report: {out_path}{Colors.RESET}")
 
     # 8. INTERACTIVE SHELL

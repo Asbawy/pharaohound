@@ -313,13 +313,24 @@ class GroupEnumerator(BaseEnumerator):
         sam = _get_attr_str(entry, "sAMAccountName")
         name = f"{sam}@{self.domain_name}" if sam else sid
 
-        # Parse group members
+        # Parse group members (with fallback to ranged search if member list contains range indicator)
         member_dns = _get_attr_list(entry, "member")
+        dn = _get_attr_str(entry, "distinguishedName")
+
+        # Check if member attribute was truncated due to 1500-member LDAP limit
+        raw_attrs = entry.get("attributes", {}) if isinstance(entry, dict) else {}
+        has_range = any(k.lower().startswith("member;range=") for k in raw_attrs.keys()) if isinstance(raw_attrs, dict) else False
+
+        if has_range or (not member_dns and dn):
+            ranged_members = self.client.get_group_members_ranged(dn)
+            if ranged_members:
+                member_dns = ranged_members
+
         members = []
-        for dn in member_dns:
-            if isinstance(dn, str):
+        for member_dn in member_dns:
+            if isinstance(member_dn, str):
                 members.append({
-                    "ObjectIdentifier": dn,
+                    "ObjectIdentifier": member_dn,
                     "ObjectType": "Unknown",
                 })
 
@@ -872,14 +883,150 @@ class ACLEnumerator(BaseEnumerator):
         object_type: str,
     ) -> List[Dict[str, Any]]:
         """
-        Re-query objects with nTSecurityDescriptor and parse ACLs.
-
-        Note: Full SD parsing requires the SD_FLAGS control to request
-        the DACL. This is a simplified version that captures the most
-        common attack-relevant ACEs.
+        Re-query objects with nTSecurityDescriptor and parse DACL ACEs.
         """
-        # For a full implementation, each object's nTSecurityDescriptor
-        # would be parsed using the SDDL binary format.
-        # This is a placeholder that returns the objects unchanged —
-        # full SD parsing will be implemented in a future update.
+        if not objects or not self.client._conn:
+            return objects
+
+        # We need SD_FLAGS control (DACL_SECURITY_INFORMATION = 0x4)
+        from ldap3.protocol.microsoft import security_descriptor_control
+        sd_control = security_descriptor_control(sdflags=0x04)
+
+        dn_map = {
+            obj.get("Properties", {}).get("distinguishedname", "").lower(): obj
+            for obj in objects if obj.get("Properties", {}).get("distinguishedname")
+        }
+
+        if not dn_map:
+            return objects
+
+        for dn, obj in dn_map.items():
+            try:
+                controls = sd_control if isinstance(sd_control, list) else [sd_control]
+                entries = self.client.paged_search(
+                    search_base=dn,
+                    search_filter="(objectClass=*)",
+                    attributes=["nTSecurityDescriptor"],
+                    search_scope="BASE",
+                    controls=controls,
+                )
+                if not entries:
+                    continue
+                raw_sd = entries[0].get("raw_attributes", {}).get("nTSecurityDescriptor")
+                if not raw_sd:
+                    continue
+
+                sd_bytes = raw_sd[0] if isinstance(raw_sd, list) else raw_sd
+                if not isinstance(sd_bytes, bytes):
+                    continue
+
+                aces = self._parse_security_descriptor(sd_bytes)
+                if aces:
+                    obj.setdefault("Aces", []).extend(aces)
+            except Exception:
+                continue
+
         return objects
+
+    def _parse_security_descriptor(self, sd_bytes: bytes) -> List[Dict[str, Any]]:
+        """
+        Parse raw binary SECURITY_DESCRIPTOR structure and extract DACL ACEs.
+        """
+        if len(sd_bytes) < 20:
+            return []
+
+        # Control flags offset 2 (uint16)
+        control = int.from_bytes(sd_bytes[2:4], byteorder="little")
+        SE_DACL_PRESENT = 0x0004
+        if not (control & SE_DACL_PRESENT):
+            return []
+
+        # DACL offset is at offset 16 (uint32)
+        dacl_offset = int.from_bytes(sd_bytes[16:20], byteorder="little")
+        if dacl_offset == 0 or dacl_offset >= len(sd_bytes):
+            return []
+
+        dacl_bytes = sd_bytes[dacl_offset:]
+        if len(dacl_bytes) < 8:
+            return []
+
+        # ACL Header: Revision (1), Sbz1 (1), AclSize (2), AceCount (2)
+        ace_count = int.from_bytes(dacl_bytes[4:6], byteorder="little")
+        acl_size = int.from_bytes(dacl_bytes[2:4], byteorder="little")
+        
+        offset = 8
+        aces = []
+
+        for _ in range(ace_count):
+            if offset + 4 > len(dacl_bytes) or offset + 4 > acl_size:
+                break
+
+            ace_type = dacl_bytes[offset]
+            ace_flags = dacl_bytes[offset + 1]
+            ace_size = int.from_bytes(dacl_bytes[offset + 2:offset + 4], byteorder="little")
+
+            if ace_size < 4 or offset + ace_size > len(dacl_bytes):
+                break
+
+            # ACCESS_ALLOWED_ACE_TYPE = 0x00, ACCESS_ALLOWED_OBJECT_ACE_TYPE = 0x05
+            if ace_type in (0x00, 0x05):
+                mask = int.from_bytes(dacl_bytes[offset + 4:offset + 8], byteorder="little")
+                sid_bytes = None
+                object_type_guid = None
+
+                if ace_type == 0x00:
+                    sid_bytes = dacl_bytes[offset + 8:offset + ace_size]
+                elif ace_type == 0x05:
+                    # ACCESS_ALLOWED_OBJECT_ACE
+                    flags = int.from_bytes(dacl_bytes[offset + 8:offset + 12], byteorder="little")
+                    curr = offset + 12
+                    ACE_OBJECT_TYPE_PRESENT = 0x01
+                    if flags & ACE_OBJECT_TYPE_PRESENT:
+                        if curr + 16 <= offset + ace_size:
+                            guid_bytes = dacl_bytes[curr:curr + 16]
+                            import uuid
+                            object_type_guid = str(uuid.UUID(bytes_le=guid_bytes))
+                        curr += 16
+                    ACE_INHERITED_OBJECT_TYPE_PRESENT = 0x02
+                    if flags & ACE_INHERITED_OBJECT_TYPE_PRESENT:
+                        curr += 16
+                    sid_bytes = dacl_bytes[curr:offset + ace_size]
+
+                from .ldap_client import _sid_bytes_to_string
+                principal_sid = _sid_bytes_to_string(sid_bytes) if sid_bytes else ""
+
+                if principal_sid:
+                    right_name = self._map_rights(mask, object_type_guid)
+                    if right_name:
+                        aces.append({
+                            "PrincipalSID": principal_sid,
+                            "PrincipalType": "Unknown",
+                            "RightName": right_name,
+                            "IsInherited": bool(ace_flags & 0x10),
+                        })
+
+            offset += ace_size
+
+        return aces
+
+    def _map_rights(self, mask: int, object_type_guid: Optional[str]) -> Optional[str]:
+        """Map access mask and GUID to BloodHound edge right names."""
+        if (mask & 0x10000000) or (mask & 0x000F003F) == 0x000F003F:
+            return "GenericAll"
+        if mask & 0x00040000:
+            return "WriteDacl"
+        if mask & 0x00020000:
+            return "WriteOwner"
+        if mask & 0x40000000:
+            return "GenericWrite"
+
+        if object_type_guid:
+            guid_lower = object_type_guid.lower()
+            if guid_lower in self.RIGHTS_GUIDS:
+                return self.RIGHTS_GUIDS[guid_lower]
+
+        if mask & 0x00000020: # Extended Right
+            return "ExtendedRight"
+
+        return None
+

@@ -79,6 +79,7 @@ class CollectionOutput:
         # Track written files for ZIP creation
         self._written_files: List[str] = []
         self._stats: Dict[str, int] = {}
+        self._collected_objects: Dict[str, List[Dict[str, Any]]] = {}
 
         # Create output directory
         os.makedirs(self.output_dir, exist_ok=True)
@@ -97,6 +98,7 @@ class CollectionOutput:
         if not objects:
             return None
 
+        self._collected_objects[data_type] = objects
         file_suffix = TYPE_FILE_MAP.get(data_type, data_type)
         filename = f"{self.timestamp}_{file_suffix}.json"
         filepath = os.path.join(self.output_dir, filename)

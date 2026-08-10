@@ -132,6 +132,7 @@ class ObjectStore:
         self.cas: Dict[str, ADObject] = {}            # AD CS Certificate Authorities
         self.certtemplates: Dict[str, ADObject] = {}   # AD CS Certificate Templates
         self.azure: Dict[str, ADObject] = {}           # Azure / Entra ID entities
+        self.acls: Dict[str, List[Dict[str, Any]]] = {} # Standalone ACL records
 
         # Combined map for fast SID → ADObject lookup (any type)
         self._by_sid: Dict[str, ADObject] = {}
@@ -141,9 +142,25 @@ class ObjectStore:
 
     # Registration
     def register(self, obj: ADObject) -> None:
+        if obj.object_type == "acl":
+            existing = self._by_sid.get(obj.sid)
+            if existing and existing.object_type != "acl":
+                for ace in obj.aces:
+                    if isinstance(ace, dict) and ace not in existing.aces:
+                        existing.aces.append(ace)
+            else:
+                self.acls.setdefault(obj.sid, []).extend(obj.aces)
+            return
+
         bucket = self._bucket(obj.object_type)
         bucket[obj.sid] = obj
         self._by_sid[obj.sid] = obj
+
+        if hasattr(self, "acls") and obj.sid in self.acls:
+            for ace in self.acls[obj.sid]:
+                if isinstance(ace, dict) and ace not in obj.aces:
+                    obj.aces.append(ace)
+
         # Invalidate the transitive-membership cache
         self._transitive_memberships = None
 
@@ -514,6 +531,19 @@ def build_azure_entity(raw: Dict[str, Any]) -> ADObject:
     )
 
 
+def build_acl(raw: Dict[str, Any]) -> ADObject:
+    """Build an standalone ACL enrichment record."""
+    oid = _as_str(raw.get("ObjectIdentifier"))
+    otype = _as_str(raw.get("ObjectType", "unknown"))
+    return ADObject(
+        sid=oid,
+        name=f"ACL:{oid}",
+        object_type="acl",
+        aces=_as_list(raw.get("Aces")),
+        raw=raw,
+    )
+
+
 # Map of data_type → builder. Used by the parsers module.
 BUILDERS = {
     "users": build_user,
@@ -525,6 +555,7 @@ BUILDERS = {
     "containers": build_container,
     "cas": build_ca,
     "certtemplates": build_cert_template,
+    "acls": build_acl,
     "azureusers": build_azure_entity,
     "azuregroups": build_azure_entity,
     "azuredevices": build_azure_entity,

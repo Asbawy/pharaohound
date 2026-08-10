@@ -20,8 +20,17 @@ class DCSyncAnalyzer(BaseAnalyzer):
             for ace in dom.aces:
                 if not isinstance(ace, dict):
                     continue
-                right = ace.get("RightName") or ""
-                if right != "DCSync":
+                right = (ace.get("RightName") or "").strip()
+                DCSYNC_RIGHTS = {
+                    "DCSync",
+                    "DS-Replication-Get-Changes",
+                    "DS-Replication-Get-Changes-All",
+                    "DS-Replication-Get-Changes-In-Filtered-Set",
+                    "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2",
+                    "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2",
+                    "89e95b76-444d-4c62-991a-0facbeda640c",
+                }
+                if right not in DCSYNC_RIGHTS:
                     continue
                 principal_sid = ace.get("PrincipalSID") or ""
                 if not principal_sid:

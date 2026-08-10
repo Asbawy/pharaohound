@@ -72,7 +72,15 @@ class ADCSAnalyzer(BaseAnalyzer):
         cas = list(store.cas.values())
 
         if not templates and not cas:
-            return None  # No AD CS data ingested
+            return Finding(
+                title="AD CS Misconfigurations",
+                severity=Severity.INFO,
+                summary="AD CS Analysis completed. No Certificate Authorities or Templates were found in the ingested data.",
+                data=[],
+                recommendation="If AD CS is deployed in this environment, ensure Certipy or SharpHound AD CS collection flags are enabled.",
+                eli5="No Certificate Authority or Certificate Template data was provided, so AD CS checks were skipped.",
+                remediation="Collect AD CS data using Certipy: `certipy find -u user@domain -p pass -dc-ip IP` or SharpHound `--CollectionMethods CertServices`.",
+            )
 
         items: List[Dict[str, Any]] = []
 

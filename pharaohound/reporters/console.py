@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from ..theme import (
-    Colors, Severity, SEVERITY_RANK, BANNER,
+    Colors, Severity, SEVERITY_RANK, BANNER, print_banner,
     colorize, severity_color, severity_glyph,
 )
 from .text import GLOSSARY
@@ -91,8 +91,8 @@ class ConsoleReporter:
         else:
             print(text)
 
-    def banner(self) -> None:
-        self._print(BANNER)
+    def banner(self, force: bool = False) -> None:
+        print_banner(force=force)
 
     # Stats table
     def print_stats(self, stats: Dict[str, int]) -> None:
