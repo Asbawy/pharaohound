@@ -92,6 +92,7 @@ class ADCollector:
         username: str = "",
         password: str = "",
         domain: str = "",
+        nthash: Optional[str] = None,
         port: Optional[int] = None,
         secure: bool = False,
         auth_method: str = "ntlm",
@@ -103,6 +104,7 @@ class ADCollector:
         self.target = target
         self.username = username
         self.password = password
+        self.nthash = nthash
         self.domain = domain.upper() if domain else ""
         self.auth_method = auth_method.lower()
         self.dns_server = dns_server
@@ -141,13 +143,39 @@ class ADCollector:
 
         If NTLM fails and credentials are available, automatically falls back
         to Kerberos authentication (TGT via impacket + SASL/Kerberos bind).
+        If an NTLM hash (nthash) is provided, Kerberos pass-the-hash is used
+        instead of NTLM.
         Returns True if connected successfully.
         """
         print(f"\n{Colors.GOLD}[☥] Connecting to {Colors.TURQUOISE}{self.target}{Colors.GOLD}…{Colors.RESET}")
 
         success = False
 
-        if self.auth_method == "ntlm":
+        # Pass-the-hash: skip NTLM, go directly to Kerberos with hash
+        if self.nthash:
+            if not self.domain or not self.username:
+                print(f"  {Colors.CARNELIAN}[✗] Pass-the-hash requires domain and username.{Colors.RESET}")
+                return False
+            print(f"  {Colors.DIM}Auth: Kerberos (pass-the-hash) ({self.domain}\\{self.username}){Colors.RESET}")
+
+            dc_host = self.dns_resolver.resolve_dc_hostname(self.domain, dc_ip=self.target)
+            if dc_host:
+                print(f"  {Colors.DIM}  DC hostname: {dc_host}{Colors.RESET}")
+                success = self.client.connect_kerberos_with_password(
+                    domain=self.domain,
+                    username=self.username,
+                    password="",
+                    dc_host=dc_host,
+                    kdc_host=self.target,
+                    nthash=self.nthash,
+                )
+            else:
+                print(
+                    f"  {Colors.CARNELIAN}[✗] Could not resolve DC hostname for Kerberos.{Colors.RESET}"
+                )
+                return False
+
+        elif self.auth_method == "ntlm":
             if not self.domain or not self.username or not self.password:
                 print(f"  {Colors.CARNELIAN}[✗] NTLM requires domain, username, and password.{Colors.RESET}")
                 return False
@@ -380,11 +408,52 @@ class ADCollector:
             )
 
     def _collect_acls(self) -> None:
-        """Run ACL enrichment pass on collected objects."""
-        print(
-            f"  {Colors.DIM}[—]{Colors.RESET} "
-            f"ACL parsing: Security descriptor parsing queued (basic mode)"
-        )
-        # Full SD parsing is complex and will be enhanced incrementally.
-        # The existing analyzer pipeline handles ACE-based analysis from
-        # SharpHound data, so this is a future enhancement.
+        """Run ACL enrichment pass on collected objects and emit acls JSON."""
+        sys.stdout.write(f"  {Colors.TURQUOISE}[⚱]{Colors.RESET} Enumerating ACLs (nTSecurityDescriptor)… ")
+        sys.stdout.flush()
+
+        try:
+            from .enumerators import ACLEnumerator
+            acl_enum = ACLEnumerator(self.client, self.sid_resolver)
+            
+            all_acls = []
+            start = time.time()
+            
+            # Enrich collected objects from output buffer
+            for data_type, objects in list(self._output._collected_objects.items()):
+                if data_type in ("users", "groups", "computers", "domains", "gpos", "ous", "containers", "cas", "certtemplates"):
+                    acl_enum.enrich_objects(objects, data_type)
+                    for obj in objects:
+                        if obj.get("Aces"):
+                            all_acls.append({
+                                "ObjectIdentifier": obj.get("ObjectIdentifier"),
+                                "ObjectType": data_type,
+                                "Aces": obj.get("Aces"),
+                            })
+
+            elapsed = time.time() - start
+            sys.stdout.write("\r")
+            sys.stdout.flush()
+
+            count = len(all_acls)
+            self._collection_stats["acls"] = count
+
+            if all_acls:
+                self._output.write("acls", all_acls)
+                print(
+                    f"  {Colors.MALACHITE}[✓]{Colors.RESET} "
+                    f"ACLs: {Colors.TURQUOISE}{count}{Colors.RESET} objects enriched with DACLs ({elapsed:.1f}s)"
+                )
+            else:
+                print(
+                    f"  {Colors.OCHRE}[!] {Colors.RESET}"
+                    f"ACLs: 0 ACLs extracted (Insufficient rights or no SDs returned) ({elapsed:.1f}s)"
+                )
+        except Exception as e:
+            sys.stdout.write("\r")
+            sys.stdout.flush()
+            print(
+                f"  {Colors.CARNELIAN}[✗]{Colors.RESET} "
+                f"ACLs: {type(e).__name__}: {e}"
+            )
+

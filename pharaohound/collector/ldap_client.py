@@ -332,22 +332,27 @@ class LDAPClient:
             return False
 
     def connect_kerberos_with_password(
-        self, domain: str, username: str, password: str, dc_host: str, kdc_host: Optional[str] = None
+        self, domain: str, username: str, password: str, dc_host: str, kdc_host: Optional[str] = None,
+        nthash: Optional[str] = None,
     ) -> bool:
         """
         Connect using Kerberos by programmatically obtaining a TGT.
 
-        Uses impacket to get a TGT with the provided credentials, saves it
-        to a ccache file, then binds to LDAP via SASL/Kerberos. This mirrors
-        how bloodhound-python authenticates and works in environments where
-        NTLM is restricted.
+        Uses impacket to get a TGT with the provided credentials (password
+        or NTLM hash), saves it to a ccache file, then binds to LDAP via
+        SASL/Kerberos. This mirrors how bloodhound-python authenticates and
+        works in environments where NTLM is restricted.
+
+        Supports pass-the-hash: set password='' and pass nthash as a hex string
+        (e.g. 'aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0').
 
         Args:
             domain:   AD domain name (e.g., 'hercules.htb')
             username: Username (e.g., 'natalie.a')
-            password: Password
+            password: Password (empty string when using nthash)
             dc_host:  DC FQDN (e.g., 'dc.hercules.htb') — required for SPN
             kdc_host: KDC IP address (optional, defaults to self.target)
+            nthash:   Optional NTLM hash hex string for pass-the-hash
         """
         # Check impacket availability
         try:
@@ -370,12 +375,26 @@ class LDAPClient:
             )
 
             print(f"  {Colors.DIM}  Getting TGT for {username}@{domain_upper}…{Colors.RESET}")
+            # Support pass-the-hash: parse nthash and pass to getKerberosTGT
+            import binascii
+            _nthash_bytes = b""
+            if nthash:
+                # Support both 'LM:NT' format and bare NT hash
+                hash_value = nthash
+                if ":" in hash_value:
+                    hash_value = hash_value.split(":")[-1]
+                try:
+                    _nthash_bytes = binascii.unhexlify(hash_value)
+                    print(f"  {Colors.DIM}  Using pass-the-hash (NT hash){Colors.RESET}")
+                except (binascii.Error, ValueError):
+                    print(f"  {Colors.CARNELIAN}[✗] Invalid NTLM hash format{Colors.RESET}")
+                    return False
             tgt, cipher, oldSessionKey, sessionKey = getKerberosTGT(
                 user_principal,
                 password,
                 domain_upper,
                 lmhash=b"",
-                nthash=b"",
+                nthash=_nthash_bytes,
                 aesKey=None,
                 kdcHost=kdc_host or self.target,
             )
@@ -611,6 +630,63 @@ class LDAPClient:
         except Exception as e:
             print(f"  {Colors.OCHRE}[!] Search error: {e}{Colors.RESET}")
             return []
+
+    def get_group_members_ranged(self, group_dn: str) -> List[str]:
+        """
+        Fetch all members of a group using LDAP Range Retrieval (member;range=0-1499).
+
+        Handles Active Directory's 1500-member query limit per page.
+        """
+        if not self._conn:
+            return []
+
+        all_members: List[str] = []
+        low = 0
+        step = 1500
+
+        while True:
+            range_attr = f"member;range={low}-*"
+            try:
+                self._conn.search(
+                    search_base=group_dn,
+                    search_filter="(objectClass=*)",
+                    search_scope="BASE",
+                    attributes=[range_attr],
+                )
+                if not self._conn.entries:
+                    break
+
+                entry = self._conn.entries[0]
+                found_range_key = None
+                for attr_key in entry.entry_attributes:
+                    if attr_key.lower().startswith("member;range="):
+                        found_range_key = attr_key
+                        break
+
+                if not found_range_key:
+                    break
+
+                members = entry[found_range_key].values
+                if isinstance(members, list):
+                    all_members.extend([str(m) for m in members])
+                elif isinstance(members, str):
+                    all_members.append(members)
+
+                # Check if this was the last page (e.g. member;range=1500-2490 vs member;range=0-1499)
+                if found_range_key.endswith("-*"):
+                    break
+
+                # Extract the upper bound from member;range=X-Y
+                upper_str = found_range_key.split("-")[-1]
+                if upper_str.isdigit():
+                    low = int(upper_str) + 1
+                else:
+                    break
+            except Exception:
+                break
+
+        return all_members
+
 
 
 # SID BINARY PARSER

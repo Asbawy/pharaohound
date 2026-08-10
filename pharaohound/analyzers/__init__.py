@@ -30,6 +30,7 @@ from . import (           # noqa: F401
     maq,
     gmsa,
     adcs,
+    targeted_kerberoast,
     azure,
 )
 

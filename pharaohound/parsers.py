@@ -54,7 +54,7 @@ def discover_bloodhound_files(directory: str) -> List[Path]:
         "bloodhound*.json",
         "*_users.json", "*_computers.json", "*_groups.json",
         "*_domains.json", "*_gpos.json", "*_ous.json",
-        "*_containers.json",
+        "*_containers.json", "*_acls.json",
         # AD CS (Certipy / SharpHound)
         "*_cas.json", "*_certtemplates.json", "*_certificates.json",
         "*_certificateauthorities.json", "*_certificatetemplates.json",
@@ -270,7 +270,7 @@ def load_single_file(filepath: Path) -> LoadResult:
     if not data_type:
         name_lower = filepath.name.lower()
         for t in (
-            "users", "computers", "groups", "domains", "gpos", "ous", "containers",
+            "users", "computers", "groups", "domains", "gpos", "ous", "containers", "acls",
             "cas", "certtemplates", "certificateauthorities", "certificatetemplates",
             "certificates", "azureusers", "azuregroups", "azuredevices", "azuretenants",
             "azureserviceprincipals", "azureapps",

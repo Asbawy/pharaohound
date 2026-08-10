@@ -1206,7 +1206,7 @@ class PharaohoundShell:
         if fmt in ("html", "both"):
             from .reporters import generate_html_report
             path = os.path.join(out_dir, f"pharaohound_report_{ts}.html")
-            generate_html_report(path, stats, domain, self.findings, self.attack_paths, self.recommendations)
+            generate_html_report(path, stats, domain, self.findings, self.attack_paths, self.recommendations, store=self.store)
             print(f"  {colorize('[✓]', Colors.MALACHITE)} HTML report: {path}")
 
         print()
